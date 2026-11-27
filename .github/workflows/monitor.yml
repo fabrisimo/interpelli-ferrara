@@ -12,6 +12,10 @@ on:
         description: "Invia nel canale la scheda dell'avviso più recente (prova grafica)"
         type: boolean
         default: false
+      avviso:
+        description: "Per la prova: quale avviso (1 = il più recente, 2 = il penultimo…)"
+        type: number
+        default: 1
 
 concurrency:
   group: monitor
@@ -34,7 +38,7 @@ jobs:
           # secret (nascosto nei log pubblici); la variable resta come alternativa
           CLASSI: ${{ secrets.CLASSI || vars.CLASSI }}
           INCLUDI_ATA: ${{ vars.INCLUDI_ATA }}
-          PROVA: ${{ inputs.prova && '1' || '' }}
+          PROVA: ${{ inputs.prova && (inputs.avviso || 1) || '' }}
         run: python3 monitor.py
 
       # anche se il passo precedente fallisce (es. un invio Telegram non riuscito)

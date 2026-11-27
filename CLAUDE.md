@@ -66,7 +66,7 @@ nuovi insieme si manda un messaggio "potrebbero essere sfuggiti".
 OCR "spaqqiari"); se Telegram risponde 400 sui bottoni, `send_telegram` riprova
 con il solo "Apri l'avviso". Avvisi già scaduti: `disable_notification`. Le righe non estratte si omettono: meglio una riga in meno
 che un dato sbagliato. Valori attesi sui 10 avvisi reali in `TestDettagliScheda`.
-`PROVA=1` (input `prova` del workflow) invia la scheda dell'avviso più recente
+`PROVA=N` (input `prova` + `avviso` del workflow) invia la scheda dell'N-esimo avviso dal più recente
 senza toccare lo stato.
 
 Il **primo avvio** di ogni feed (feed non presente in `seen.json["feeds"]`, anche
@@ -86,7 +86,7 @@ falliscono tutti, `seen.json` non viene creato.
 | `DRY_RUN` | `1` = stampa invece di inviare |
 | `FEEDS` | override URL (accetta anche `file://` per i test) |
 | `TELEGRAM_API` | override base URL API Telegram (solo test) |
-| `PROVA` | `1` = invia la scheda dell'avviso più recente, stato invariato |
+| `PROVA` | `N` = invia la scheda dell'N-esimo avviso (1 = più recente), stato invariato |
 
 ## Convenzioni
 - Python 3.10+, **nessuna dipendenza esterna** (urllib, xml.etree, html.parser):

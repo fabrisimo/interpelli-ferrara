@@ -602,14 +602,16 @@ def main():
         else:
             send_telegram(token, chats, msg, righe, silenzioso)
 
-    if os.getenv("PROVA") == "1":
-        # messaggio di prova: l'avviso piu' recente, senza toccare lo stato
+    prova = os.getenv("PROVA", "").strip()
+    if prova.isdigit() and int(prova) >= 1:
+        # messaggio di prova: l'N-esimo avviso dal piu' recente (1 = ultimo), stato invariato
         items = [i for url in feeds for i in parse_feed(fetch(url))]
         if not items:
             sys.exit("Nessun avviso nel feed.")
-        it = max(items, key=lambda i: i["pub"].timestamp() if i["pub"] else 0)
+        items.sort(key=lambda i: i["pub"].timestamp() if i["pub"] else 0, reverse=True)
+        it = items[min(int(prova), len(items)) - 1]
         invia("🧪 <b>PROVA</b>\n" + format_message(it), it)
-        print("Messaggio di prova inviato.")
+        print(f"Messaggio di prova inviato: {it['title']}")
         return
 
     state = load_state(state_file)

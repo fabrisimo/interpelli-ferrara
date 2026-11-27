@@ -64,7 +64,8 @@ Le righe che lo script non riesce a ricavare dal testo vengono omesse.
   comunque, con ⚫ **GIÀ SCADUTO** e senza suono.
 - **Prova grafica**: *Actions → Monitor interpelli Ferrara → Run workflow* con
   la spunta "prova" manda nel canale la scheda dell'avviso più recente, con
-  l'etichetta 🧪 PROVA, senza modificare lo stato.
+  l'etichetta 🧪 PROVA, senza modificare lo stato. Nella casella "avviso" puoi
+  scegliere un avviso più vecchio (2 = il penultimo, …).
 - Se tutti gli avvisi del feed risultano nuovi insieme, arriva anche un avviso:
   il feed mostra solo gli ultimi 10, quindi qualcuno potrebbe essere sfuggito.
 - Se un invio non riesce, l'avviso viene ritentato al giro successivo
