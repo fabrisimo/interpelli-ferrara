@@ -46,11 +46,22 @@ Flusso di `monitor.py`: fetch feed (con parametro anti-cache) → parse RSS →
 estrazione classi (`estrai_classi`: titolo, primi 400 char e vicino a "classe di concorso";
 normalizza `a-22`→`A022`) e scadenza (`estrai_scadenza`: data+ora vicino a "entro"/"scadenz",
 accetta `12:00` e `12.00`) → confronto con
-`seen.json` → filtro classi → messaggio HTML Telegram (`sendMessage`, max 4096 char)
+`seen.json` → filtro classi → scheda HTML Telegram (`sendMessage`, max 4096 char)
 → salvataggio stato dopo **ogni** invio (ultimi 500 id). Un invio fallito non segna
 l'avviso come visto (verrà ritentato) e fa uscire con codice 1. Avvisi già scaduti
 vengono inviati con l'etichetta "GIÀ SCADUTO"; se tutti gli avvisi del feed sono
 nuovi insieme si manda un messaggio "potrebbero essere sfuggiti".
+
+**Scheda** (`format_message`), pensata per il colpo d'occhio dal telefono:
+1ª riga = anteprima notifica = urgenza + classe (`urgenza()`: 🔴<24h 🟠<48h 🟢 oltre,
+⚫ scaduto, ⚪ non trovata); poi 📚 classe·descrizione (`descrizione_classe`), 🏫 scuola
+e 📍 sede (`estrai_scuola`), 🕐 ore·periodo (`estrai_ore`, `estrai_periodo`: date
+numeriche e in lettere), ⏰ scadenza in italiano (`data_breve`, niente `locale`),
+✉️ email in `<code>`; testo completo in `<blockquote expandable>`; link come bottone
+inline (`reply_markup`). Le righe non estratte si omettono: meglio una riga in meno
+che un dato sbagliato. Valori attesi sui 10 avvisi reali in `TestDettagliScheda`.
+`PROVA=1` (input `prova` del workflow) invia la scheda dell'avviso più recente
+senza toccare lo stato.
 
 Il **primo avvio** di ogni feed (feed non presente in `seen.json["feeds"]`, anche
 se aggiunto dopo, es. `INCLUDI_ATA`) segna tutto come visto senza inviare nulla:
@@ -69,6 +80,7 @@ falliscono tutti, `seen.json` non viene creato.
 | `DRY_RUN` | `1` = stampa invece di inviare |
 | `FEEDS` | override URL (accetta anche `file://` per i test) |
 | `TELEGRAM_API` | override base URL API Telegram (solo test) |
+| `PROVA` | `1` = invia la scheda dell'avviso più recente, stato invariato |
 
 ## Convenzioni
 - Python 3.10+, **nessuna dipendenza esterna** (urllib, xml.etree, html.parser):
@@ -89,7 +101,11 @@ trovate). Quando compare un formato nuovo, aggiungere il caso a `test_varianti_s
 o una fixture nuova.
 
 ## Deploy
-GitHub Actions, repo privato `fabrisimo/interpelli-ferrara`. Cron ogni 5 min
+GitHub Actions, repo **pubblico** `fabrisimo/interpelli-ferrara`: da privato i ~7.000
+min/mese di Actions superano i 2.000 gratuiti. Quindi: niente dati personali nel repo
+(token e chat id solo nei secrets) e **commit solo con l'email noreply di GitHub**,
+mai l'email aziendale. Destinazione: un canale Telegram privato, una sola lettrice;
+le classi le sceglie l'admin con la variable `CLASSI`. Cron ogni 5 min
 4–22 UTC (= 6:00–23:00 in Italia sia con ora solare che legale), orario di notte.
 Il passo di salvataggio stato gira anche se lo script fallisce (`if: always()`). Il workflow committa `seen.json` solo se cambia.
 Limiti noti: i cron di GitHub possono ritardare; workflow sospesi dopo 60 giorni

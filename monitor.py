@@ -143,6 +143,143 @@ def estrai_scadenza(text: str):
     return None, None
 
 
+# --- Dettagli per la scheda del messaggio -------------------------------------
+
+GIORNI = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"]
+MESI = ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"]
+MESI_LUNGHI = {m: i for i, m in enumerate(
+    ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio",
+     "agosto", "settembre", "ottobre", "novembre", "dicembre"], start=1)}
+
+RE_PRESSO = re.compile(r"\bpresso\s+(.+?)(?:,|\s+avente\b|:|$)", re.IGNORECASE | re.MULTILINE)
+RE_SEDE = re.compile(r"sede\s+di\s+servizio\s*:?\s*(.+)", re.IGNORECASE)
+RE_ORE_LINEA = re.compile(r"orario\s+settimanale\s*:?(.{0,60})", re.IGNORECASE)
+RE_PERIODO_LINEA = re.compile(r"durata|periodo|inizio|termine|fino\s+al\b|\bdal\s+\d", re.IGNORECASE)
+RE_DATA_TESTO = re.compile(r"\b(\d{1,2})\s+(" + "|".join(MESI_LUNGHI) + r")\s+(\d{4})\b", re.IGNORECASE)
+RE_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _accorcia(s: str, n: int) -> str:
+    s = s.strip(" .;:–-")
+    return s if len(s) <= n else s[:n].rsplit(" ", 1)[0].rstrip(" ,;–-") + "…"
+
+
+def _alnum(s: str) -> str:
+    return re.sub(r"[\W_]+", "", s.lower())
+
+
+def estrai_scuola(text: str):
+    """Ritorna (scuola, sede): sede solo se aggiunge informazione rispetto alla scuola."""
+    m = RE_PRESSO.search(text)
+    scuola = _accorcia(m.group(1), 70) if m else None
+    sede = None
+    m = RE_SEDE.search(text)
+    if m:
+        sede = _accorcia(re.split(r"[(,]", m.group(1))[0], 60) or None
+    if scuola and sede and (_alnum(sede) in _alnum(scuola) or _alnum(scuola) in _alnum(sede)):
+        if len(_alnum(scuola)) < 6:  # es. "presso CTP" -> meglio la sede "CTP FERRARA"
+            scuola = sede
+        sede = None
+    return (scuola or sede), (sede if scuola else None)
+
+
+def estrai_ore(text: str):
+    m = RE_ORE_LINEA.search(text)
+    if not m:
+        return None
+    s = m.group(1)
+    for pat in (r"(\d{1,2})\s*/\s*(\d{1,2})", r"(\d{1,2})\s*ore", r"ore\s*(\d{1,2})"):
+        mo = re.search(pat, s, re.IGNORECASE)
+        if mo:
+            return "/".join(mo.groups()) + " h"
+    return None
+
+
+def _date_in(riga: str):
+    trovate = []
+    for m in RE_DATA.finditer(riga):
+        g, mm, a = (int(x) for x in m.groups())
+        trovate.append((m.start(), g, mm, a + 2000 if a < 100 else a))
+    for m in RE_DATA_TESTO.finditer(riga):
+        trovate.append((m.start(), int(m.group(1)), MESI_LUNGHI[m.group(2).lower()], int(m.group(3))))
+    out = []
+    for _, g, mm, a in sorted(trovate):
+        try:
+            out.append(datetime(a, mm, g))
+        except ValueError:
+            pass
+    return out
+
+
+def estrai_periodo(text: str):
+    for riga in text.splitlines():
+        if not RE_PERIODO_LINEA.search(riga) or RE_ENTRO.search(riga):
+            continue
+        date = _date_in(riga)
+        if not date:
+            continue
+        if len(date) == 1:
+            return f"fino al {date[0]:%d/%m/%Y}"
+        da, a = date[0], date[1]
+        if da == a:
+            return f"il {da:%d/%m/%Y}"
+        if da.year == a.year:
+            return f"dal {da:%d/%m} al {a:%d/%m/%Y}"
+        return f"dal {da:%d/%m/%Y} al {a:%d/%m/%Y}"
+    return None
+
+
+def estrai_email(text: str):
+    m = RE_EMAIL.search(text)
+    return m.group(0).rstrip(".") if m else None
+
+
+def descrizione_classe(title: str) -> str:
+    # separatore: trattino lungo, oppure "-" tra spazi (non quello di "A-22")
+    m = re.search(r"concorso\s+\S+?\s*(?:[–—]|\s-\s)\s*(.+)$", title)
+    if not m:
+        return ""
+    parole = []
+    for p in m.group(1).split():
+        if re.fullmatch(r"[IVX]+", p):  # numeri romani: "II grado"
+            parole.append(p)
+        elif p.isupper() or p in ("E", "DI", "DEL", "IN"):
+            parole.append(p.lower())
+        else:
+            parole.append(p)
+    s = " ".join(parole)
+    return _accorcia(s[:1].upper() + s[1:], 45)
+
+
+def urgenza(scadenza_dt, now):
+    """(emoji, etichetta) in base al tempo che manca alla scadenza."""
+    if scadenza_dt is None:
+        return "⚪", "SCADENZA DA VERIFICARE"
+    sec = (scadenza_dt - now).total_seconds()
+    if sec <= 0:
+        return "⚫", "GIÀ SCADUTO"
+    ore = int(sec // 3600)
+    if ore < 1:
+        return "🔴", f"SCADE TRA {max(1, int(sec // 60))} MIN"
+    if ore < 24:
+        return "🔴", "SCADE TRA 1 ORA" if ore == 1 else f"SCADE TRA {ore} ORE"
+    if ore < 48:
+        if scadenza_dt.astimezone(TZ).date() == (now + timedelta(days=1)).astimezone(TZ).date():
+            return "🟠", "SCADE DOMANI"
+        return "🟠", f"SCADE TRA {ore} ORE"
+    return "🟢", f"SCADE TRA {ore // 24} GIORNI"
+
+
+def data_breve(dt, con_ora: bool, now) -> str:
+    dt = dt.astimezone(TZ)
+    s = f"{GIORNI[dt.weekday()]} {dt.day} {MESI[dt.month - 1]}"
+    if dt.year != now.year:
+        s += f" {dt.year}"
+    if con_ora:
+        s += f" · ore {dt:%H:%M}"
+    return s
+
+
 def fetch(url: str) -> bytes:
     if url.startswith("http"):
         sep = "&" if "?" in url else "?"
@@ -166,6 +303,7 @@ def parse_feed(xml_bytes: bytes):
             pub_dt = parsedate_to_datetime(pub).astimezone(TZ)
         except Exception:
             pub_dt = None
+        scuola, sede = estrai_scuola(text)
         yield {
             "id": guid,
             "title": title,
@@ -173,8 +311,14 @@ def parse_feed(xml_bytes: bytes):
             "pub": pub_dt,
             "text": text,
             "classi": estrai_classi(title, text),
+            "descrizione": descrizione_classe(title),
             "scadenza": scad_txt,
             "scadenza_dt": scad_dt,
+            "scuola": scuola,
+            "sede": sede,
+            "ore": estrai_ore(text),
+            "periodo": estrai_periodo(text),
+            "email": estrai_email(text),
         }
 
 
@@ -189,29 +333,37 @@ def format_message(item, now=None) -> str:
         return html.escape(s, quote=False)
 
     now = now or datetime.now(TZ)
-    scaduto = item.get("scadenza_dt") is not None and item["scadenza_dt"] < now
+    classi = "/".join(item["classi"])
+    emoji, etichetta = urgenza(item.get("scadenza_dt"), now)
 
-    head = []
-    if scaduto:
-        head.append("⚠️ <b>GIÀ SCADUTO</b>")
-    head.append(f"🔔 <b>{esc(item['title'])}</b>")
-    if item["classi"]:
-        head.append("🏷 " + ", ".join(item["classi"]))
-    if item["pub"]:
-        head.append(f"🗓 Pubblicato: {item['pub']:%d/%m/%Y %H:%M}")
-    if item["scadenza"]:
-        head.append(f"⏰ <b>Scadenza: {esc(item['scadenza'])}</b>")
+    # 1a riga = anteprima della notifica: urgenza + classe, si capisce tutto subito
+    head = [f"{emoji} <b>{etichetta}{' · ' + classi if classi else ''}</b>", ""]
+    desc = item.get("descrizione") or ("" if classi else item["title"])
+    if classi or desc:
+        head.append("📚 " + " · ".join(x for x in (f"<b>{esc(classi)}</b>" if classi else "", esc(desc)) if x))
+    if item.get("scuola"):
+        head.append(f"🏫 {esc(item['scuola'])}")
+    if item.get("sede"):
+        head.append(f"📍 {esc(item['sede'])}")
+    dettagli = [x for x in (item.get("ore"), item.get("periodo")) if x]
+    if dettagli:
+        head.append("🕐 " + esc(" · ".join(dettagli)))
+    head.append("")
+    if item.get("scadenza_dt"):
+        con_ora = " ore " in (item.get("scadenza") or "")
+        head.append(f"⏰ <b>{data_breve(item['scadenza_dt'], con_ora, now)}</b>")
     else:
-        head.append("⏰ Scadenza non trovata: controlla l'avviso")
-    tail = f'👉 <a href="{html.escape(item["link"])}">Apri l\'avviso</a>'
+        head.append("⏰ <b>Scadenza non trovata: controlla l'avviso</b>")
+    if item.get("email"):
+        head.append(f"✉️ <code>{esc(item['email'])}</code>")
 
-    snippet = re.sub(r"Continua a leggere.*$", "", item["text"], flags=re.S).strip()
-    limite = 1500
+    testo = re.sub(r"Continua a leggere.*$", "", item["text"], flags=re.S).strip()
+    limite = 3000
     while True:
-        s = snippet
+        s = testo
         if len(s) > limite:
             s = s[:limite].rsplit(" ", 1)[0] + "…"
-        parts = head + ([""] + [esc(s)] if s else []) + ["", tail]
+        parts = head + (["", f"<blockquote expandable>{esc(s)}</blockquote>"] if s else [])
         msg = "\n".join(parts)
         # il taglio avviene sul testo prima dell'escape: i tag HTML restano integri
         if len(msg) <= MAX_MSG or limite <= 0:
@@ -219,16 +371,19 @@ def format_message(item, now=None) -> str:
         limite -= 300
 
 
-def send_telegram(token, chat_ids, message):
+def send_telegram(token, chat_ids, message, link=None):
     api = os.getenv("TELEGRAM_API", "https://api.telegram.org").rstrip("/")
     url = f"{api}/bot{token}/sendMessage"
+    campi = {
+        "text": message,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": "true",
+    }
+    if link:  # bottone sotto il messaggio
+        campi["reply_markup"] = json.dumps(
+            {"inline_keyboard": [[{"text": "📄 Apri l'avviso", "url": link}]]})
     for chat in chat_ids:
-        data = urllib.parse.urlencode({
-            "chat_id": chat,
-            "text": message,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": "true",
-        }).encode()
+        data = urllib.parse.urlencode({"chat_id": chat, **campi}).encode()
         for tentativo in range(2):
             try:
                 with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30) as r:
@@ -277,11 +432,21 @@ def main():
     if not dry and (not token or not chats):
         sys.exit("Imposta TELEGRAM_TOKEN e TELEGRAM_CHAT_ID (oppure DRY_RUN=1).")
 
-    def invia(msg):
+    def invia(msg, link=None):
         if dry:
-            print(msg, "\n" + "-" * 60)
+            print(msg + (f"\n[ 📄 Apri l'avviso ] → {link}" if link else ""), "\n" + "-" * 60)
         else:
-            send_telegram(token, chats, msg)
+            send_telegram(token, chats, msg, link)
+
+    if os.getenv("PROVA") == "1":
+        # messaggio di prova: l'avviso piu' recente, senza toccare lo stato
+        items = [i for url in feeds for i in parse_feed(fetch(url))]
+        if not items:
+            sys.exit("Nessun avviso nel feed.")
+        it = max(items, key=lambda i: i["pub"].timestamp() if i["pub"] else 0)
+        invia("🧪 <b>PROVA</b>\n" + format_message(it), it["link"])
+        print("Messaggio di prova inviato.")
+        return
 
     state = load_state(state_file)
     seen = list((state or {}).get("seen", []))
@@ -336,7 +501,7 @@ def main():
         for it in nuovi:
             if matches(it, classi):
                 try:
-                    invia(format_message(it))
+                    invia(format_message(it), it["link"])
                     inviati += 1
                 except Exception as e:
                     # non segnato come visto: verra' ritentato al prossimo giro

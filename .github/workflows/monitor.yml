@@ -7,6 +7,11 @@ on:
     - cron: "*/5 4-22 * * *"
     - cron: "0 23,0-3 * * *"   # di notte una volta l'ora
   workflow_dispatch:
+    inputs:
+      prova:
+        description: "Invia nel canale la scheda dell'avviso più recente (prova grafica)"
+        type: boolean
+        default: false
 
 concurrency:
   group: monitor
@@ -28,6 +33,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           CLASSI: ${{ vars.CLASSI }}
           INCLUDI_ATA: ${{ vars.INCLUDI_ATA }}
+          PROVA: ${{ inputs.prova && '1' || '' }}
         run: python3 monitor.py
 
       # anche se il passo precedente fallisce (es. un invio Telegram non riuscito)

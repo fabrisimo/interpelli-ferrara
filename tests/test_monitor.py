@@ -16,6 +16,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
+APRI = "Apri l'avviso ]"  # bottone stampato in DRY_RUN
 ROOT = Path(__file__).resolve().parent.parent
 FIX = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(ROOT))
@@ -98,13 +99,90 @@ class TestMessaggio(unittest.TestCase):
         it = dict(self.item, text="<b> & " + "parola " * 2000)
         msg = monitor.format_message(it, now=datetime(2026, 11, 28, tzinfo=monitor.TZ))
         self.assertLessEqual(len(msg), monitor.MAX_MSG)
-        self.assertTrue(msg.endswith("</a>"))
+        self.assertTrue(msg.endswith("</blockquote>"))
+        self.assertEqual(msg.count("<blockquote expandable>"), 1)
         self.assertIn("&lt;b&gt; &amp;", msg)
         self.assertNotIn("GIÀ SCADUTO", msg)
 
     def test_gia_scaduto(self):
         msg = monitor.format_message(self.item, now=datetime(2026, 12, 1, tzinfo=monitor.TZ))
-        self.assertIn("GIÀ SCADUTO", msg)
+        self.assertTrue(msg.startswith("⚫ <b>GIÀ SCADUTO · A022/B015</b>"))
+
+    def test_scheda(self):
+        # scadenza 30/11/2026 12:00, ora 29/11 10:00 -> 26 ore, cioe' domani
+        msg = monitor.format_message(self.item, now=datetime(2026, 11, 29, 10, tzinfo=monitor.TZ))
+        righe = msg.splitlines()
+        self.assertEqual(righe[0], "🟠 <b>SCADE DOMANI · A022/B015</b>")
+        self.assertIn("⏰ <b>lun 30 nov · ore 12:00</b>", righe)
+        self.assertIn("📚 <b>A022/B015</b> · Italiano, storia, geografia", righe)
+
+    def test_urgenze(self):
+        tz = monitor.TZ
+        now = datetime(2026, 11, 27, 10, tzinfo=tz)
+        casi = [
+            (None, "⚪"),
+            (datetime(2026, 11, 27, 9, tzinfo=tz), "⚫"),
+            (datetime(2026, 11, 27, 10, 30, tzinfo=tz), "🔴"),
+            (datetime(2026, 11, 28, 4, tzinfo=tz), "🔴"),
+            (datetime(2026, 11, 28, 12, tzinfo=tz), "🟠"),
+            (datetime(2026, 12, 3, tzinfo=tz), "🟢"),
+        ]
+        for dt, emoji in casi:
+            self.assertEqual(monitor.urgenza(dt, now)[0], emoji, dt)
+        self.assertEqual(monitor.urgenza(datetime(2026, 11, 27, 10, 30, tzinfo=tz), now)[1],
+                         "SCADE TRA 30 MIN")
+        self.assertEqual(monitor.urgenza(datetime(2026, 11, 28, 4, tzinfo=tz), now)[1],
+                         "SCADE TRA 18 ORE")
+
+
+class TestDettagliScheda(unittest.TestCase):
+    """Valori attesi letti a mano dai 10 avvisi reali del 27/11/2026."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.items = {i["id"].rsplit("=", 1)[1]: i for i in monitor.parse_feed(REALE.read_bytes())}
+
+    def check(self, campo, attesi):
+        for pid, valore in attesi.items():
+            self.assertEqual(self.items[pid][campo], valore, f"{pid} {campo}")
+
+    def test_scuola(self):
+        self.check("scuola", {
+            "19854": "CTP FERRARA",  # "presso CTP" troppo corto: si usa la sede
+            "19851": "IC “T. Bonati” di Bondeno (FE)",
+            "19797": "IIS “BASSI BURGATTI” di Cento (FE)",
+        })
+        self.check("sede", {
+            "19851": "scuola Primaria “C. Battisti” di Bondeno",
+            "19797": None,  # stessa scuola: non ripetuta
+        })
+
+    def test_ore(self):
+        self.check("ore", {
+            "19854": "24/24 h", "19831": "25 h", "19821": "7 h", "19817": "5/18 h",
+            "19812": "18 h", "19800": "24 h", "19797": "18/18 h", "19851": None,
+        })
+
+    def test_periodo(self):
+        self.check("periodo", {
+            "19854": None,  # "fino alle 21:00" non e' un periodo
+            "19851": "dal 01/12 al 17/12/2026",
+            "19831": "dal 25/11 al 27/11/2026",  # date scritte in lettere
+            "19817": "dal 27/11/2026 al 30/06/2027",
+            "19812": "dal 18/11 al 29/11/2026",
+            "19806": "il 19/11/2026",
+            "19800": "dal 18/11/2026 al 31/01/2027",
+            "19797": "fino al 30/06/2027",
+        })
+
+    def test_email_e_descrizione(self):
+        self.check("email", {"19854": "femm07000r@istruzione.it", "19851": None})
+        self.check("descrizione", {
+            "19854": "Posto comune primaria",
+            "19812": "Sostegno scuola secondaria di primo grado",
+            "19797": "Scienze e tecnologie informatiche",
+        })
+        self.assertLessEqual(len(self.items["19817"]["descrizione"]), 46)
 
 
 class TestFlusso(unittest.TestCase):
@@ -124,7 +202,7 @@ class TestFlusso(unittest.TestCase):
         feed.write_bytes(REALE.read_bytes())
         r = run(self.state, [feed])
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("🔔", r.stdout)
+        self.assertNotIn(APRI, r.stdout)
         self.assertEqual(len(self.stato()["seen"]), 10)
         feed.write_bytes(NUOVO.read_bytes())
         return feed
@@ -133,15 +211,15 @@ class TestFlusso(unittest.TestCase):
         feed = self._feed_aggiornato()
         r = run(self.state, [feed], CLASSI="a022")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.count("🔔"), 1)
-        self.assertIn("ITALIANO", r.stdout)
+        self.assertEqual(r.stdout.count(APRI), 1)
+        self.assertIn("Italiano, storia, geografia", r.stdout)
         r = run(self.state, [feed])  # rilancio: niente doppioni
-        self.assertNotIn("🔔", r.stdout)
+        self.assertNotIn(APRI, r.stdout)
 
     def test_filtro_classi_esclude_ma_segna_visto(self):
         feed = self._feed_aggiornato()
         r = run(self.state, [feed], CLASSI="ADMM")
-        self.assertNotIn("🔔", r.stdout)
+        self.assertNotIn(APRI, r.stdout)
         self.assertIn("https://fe.istruzioneer.gov.it/?p=99999", self.stato()["seen"])
 
     def test_primo_avvio_con_feed_irraggiungibile_non_salva(self):
@@ -152,7 +230,7 @@ class TestFlusso(unittest.TestCase):
     def test_feed_aggiunto_dopo_non_manda_raffica(self):
         run(self.state, [REALE])
         r = run(self.state, [REALE, NUOVO])  # es. INCLUDI_ATA attivato dopo
-        self.assertNotIn("🔔", r.stdout)
+        self.assertNotIn(APRI, r.stdout)
         self.assertEqual(len(self.stato()["feeds"]), 2)
 
     def test_invio_fallito_viene_ritentato(self):
@@ -163,14 +241,14 @@ class TestFlusso(unittest.TestCase):
         self.assertIn("[ERRORE] invio", r.stderr)
         self.assertNotIn("https://fe.istruzioneer.gov.it/?p=99999", self.stato()["seen"])
         r = run(self.state, [feed])  # Telegram tornato: ora lo manda
-        self.assertEqual(r.stdout.count("🔔"), 1)
+        self.assertEqual(r.stdout.count(APRI), 1)
 
     def test_avviso_possibili_buchi(self):
         feed = REALE.as_uri()
         self.state.write_text(json.dumps({"feeds": [feed], "seen": []}), encoding="utf-8")
         r = run(self.state, [REALE])
         self.assertIn("potrebbero essere sfuggiti", r.stdout)
-        self.assertEqual(r.stdout.count("🔔"), 10)
+        self.assertEqual(r.stdout.count(APRI), 10)
 
 
 if __name__ == "__main__":

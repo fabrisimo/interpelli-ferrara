@@ -34,9 +34,32 @@ scadenza e link.
 
 ## Cosa arriva su Telegram
 
-- Un messaggio per ogni nuovo avviso che corrisponde alle classi scelte.
+Una scheda per ogni nuovo avviso delle classi scelte (variable `CLASSI`):
+
+```
+🔴 SCADE TRA 18 ORE · EEEE        ← si legge già dall'anteprima della notifica
+
+📚 EEEE · Posto comune primaria
+🏫 IC “T. Bonati” di Bondeno (FE)
+📍 scuola Primaria “C. Battisti” di Bondeno
+🕐 24/24 h · dal 01/12 al 17/12/2026
+
+⏰ mar 1 dic · ore 12:00
+✉️ femm07000r@istruzione.it        ← tocca per copiare
+
+▸ testo completo (tocca per espandere)
+[ 📄 Apri l'avviso ]
+```
+
+Colori: 🔴 scade entro 24 ore · 🟠 entro 48 ore · 🟢 più avanti ·
+⚫ già scaduto · ⚪ scadenza non trovata (controllare l'avviso).
+Le righe che lo script non riesce a ricavare dal testo vengono omesse.
+
 - Gli avvisi con scadenza già passata (es. dopo un'interruzione) arrivano
-  comunque, marcati **⚠️ GIÀ SCADUTO**.
+  comunque, con ⚫ **GIÀ SCADUTO**.
+- **Prova grafica**: *Actions → Monitor interpelli Ferrara → Run workflow* con
+  la spunta "prova" manda nel canale la scheda dell'avviso più recente, con
+  l'etichetta 🧪 PROVA, senza modificare lo stato.
 - Se tutti gli avvisi del feed risultano nuovi insieme, arriva anche un avviso:
   il feed mostra solo gli ultimi 10, quindi qualcuno potrebbe essere sfuggito.
 - Se un invio non riesce, l'avviso viene ritentato al giro successivo
@@ -50,6 +73,10 @@ DRY_RUN=1 STATE_FILE=/tmp/seen.json python3 monitor.py   # feed reale, senza inv
 ```
 
 ## Note
+
+- Il repo è **pubblico** perché le Actions dei repo privati hanno 2.000 minuti
+  gratuiti al mese e questo monitor ne usa circa 7.000. Token e chat id stanno
+  nei secrets, che non sono visibili; nel repo ci sono solo dati pubblici del sito UST.
 
 - I cron di GitHub possono ritardare di qualche minuto nelle ore di punta.
   Per avere tempi più stretti, lo stesso script gira su qualsiasi PC/server
