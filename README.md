@@ -26,15 +26,16 @@ scadenza e link.
 4. In *Settings → Secrets and variables → Actions*:
    - Secrets: `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` (id del canale `-100…`;
      più id separati da virgola se servono più destinazioni)
-   - Variables (facoltative): `CLASSI` es. `A022,ADMM` (vuoto = tutte),
-     `INCLUDI_ATA` = `1` per gli interpelli ATA
+   - Secret facoltativo: `CLASSI` es. `A022,ADMM` (assente = tutte le classi).
+     Come secret non compare nei log pubblici; funziona anche come variable.
+   - Variable facoltativa: `INCLUDI_ATA` = `1` per gli interpelli ATA
 5. *Actions → Monitor interpelli Ferrara → Run workflow*.
    Il primo giro segna come già visti gli avvisi esistenti, senza inviarli.
    Lo stesso vale per un feed attivato dopo (es. `INCLUDI_ATA`).
 
 ## Cosa arriva su Telegram
 
-Una scheda per ogni nuovo avviso delle classi scelte (variable `CLASSI`):
+Una scheda per ogni nuovo avviso delle classi scelte (`CLASSI`):
 
 ```
 🔴 SCADE TRA 18 ORE · EEEE        ← si legge già dall'anteprima della notifica

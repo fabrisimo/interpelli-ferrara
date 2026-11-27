@@ -74,7 +74,7 @@ falliscono tutti, `seen.json` non viene creato.
 |---|---|
 | `TELEGRAM_TOKEN` | secret GitHub |
 | `TELEGRAM_CHAT_ID` | secret: id del canale privato (`-100…`, bot admin con "Pubblica messaggi"); più id separati da virgola |
-| `CLASSI` | variable, es. `A022,ADMM`; vuoto = tutte |
+| `CLASSI` | secret (preferito: nascosto nei log pubblici) o variable, es. `A022,ADMM`; vuoto = tutte |
 | `INCLUDI_ATA` | `1` per aggiungere il feed ATA |
 | `STATE_FILE` | default `seen.json` |
 | `DRY_RUN` | `1` = stampa invece di inviare |
@@ -105,7 +105,7 @@ GitHub Actions, repo **pubblico** `fabrisimo/interpelli-ferrara`: da privato i ~
 min/mese di Actions superano i 2.000 gratuiti. Quindi: niente dati personali nel repo
 (token e chat id solo nei secrets) e **commit solo con l'email noreply di GitHub**,
 mai l'email aziendale. Destinazione: un canale Telegram privato, una sola lettrice;
-le classi le sceglie l'admin con la variable `CLASSI`. Cron ogni 5 min
+le classi le sceglie l'admin con il secret `CLASSI`. Cron ogni 5 min
 4–22 UTC (= 6:00–23:00 in Italia sia con ora solare che legale), orario di notte.
 Il passo di salvataggio stato gira anche se lo script fallisce (`if: always()`). Il workflow committa `seen.json` solo se cambia.
 Limiti noti: i cron di GitHub possono ritardare; workflow sospesi dopo 60 giorni
