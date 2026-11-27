@@ -8,11 +8,24 @@ scadenza e link.
 ## Setup (10 minuti)
 
 1. **Bot Telegram**: su Telegram scrivi a `@BotFather` → `/newbot` → copia il token.
-2. **Chat id**: chi deve ricevere le notifiche scrive un messaggio qualsiasi al bot,
-   poi apri `https://api.telegram.org/bot<TOKEN>/getUpdates` e copia `chat.id`.
+2. **Canale privato** (consigliato: un'unica destinazione, gli iscritti li gestisci tu):
+   - Telegram → *Nuovo canale* → tipo **Privato**.
+   - *Amministratori → Aggiungi amministratore* → cerca il bot per username →
+     lascia attivo solo **Pubblica messaggi**.
+   - *Link d'invito → Crea nuovo link* → attiva **Richiedi approvazione admin**.
+     Condividi quel link: chi lo apre manda una richiesta, che approvi o rifiuti
+     da *Richieste di iscrizione* nel canale. Puoi rendere admin altre persone
+     (solo con il permesso *Aggiungi iscritti*) se vuoi che approvino anche loro.
+   - **Id del canale**: pubblica un messaggio qualsiasi nel canale, poi apri
+     `https://api.telegram.org/bot<TOKEN>/getUpdates` e copia
+     `channel_post.chat.id` (un numero che inizia con `-100…`).
+
+   In alternativa, per una chat personale: scrivi un messaggio al bot e copia
+   `message.chat.id` dalla stessa pagina.
 3. **Repo GitHub privato** con questi file.
 4. In *Settings → Secrets and variables → Actions*:
-   - Secrets: `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` (più id separati da virgola)
+   - Secrets: `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` (id del canale `-100…`;
+     più id separati da virgola se servono più destinazioni)
    - Variables (facoltative): `CLASSI` es. `A022,ADMM` (vuoto = tutte),
      `INCLUDI_ATA` = `1` per gli interpelli ATA
 5. *Actions → Monitor interpelli Ferrara → Run workflow*.

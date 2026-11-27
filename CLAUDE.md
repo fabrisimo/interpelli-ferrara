@@ -62,7 +62,7 @@ falliscono tutti, `seen.json` non viene creato.
 | Variabile | Note |
 |---|---|
 | `TELEGRAM_TOKEN` | secret GitHub |
-| `TELEGRAM_CHAT_ID` | secret, più id separati da virgola |
+| `TELEGRAM_CHAT_ID` | secret: id del canale privato (`-100…`, bot admin con "Pubblica messaggi"); più id separati da virgola |
 | `CLASSI` | variable, es. `A022,ADMM`; vuoto = tutte |
 | `INCLUDI_ATA` | `1` per aggiungere il feed ATA |
 | `STATE_FILE` | default `seen.json` |
