@@ -38,17 +38,18 @@ scadenza e link.
 Una scheda per ogni nuovo avviso delle classi scelte (`CLASSI`):
 
 ```
-🔴 SCADE TRA 18 ORE · EEEE        ← si legge già dall'anteprima della notifica
+🔴 SCADE TRA 18 ORE · EEEE · Bondeno   ← si legge già dall'anteprima della notifica
 
 📚 EEEE · Posto comune primaria
 🏫 IC “T. Bonati” di Bondeno (FE)
 📍 scuola Primaria “C. Battisti” di Bondeno
-🕐 24/24 h · dal 01/12 al 17/12/2026
+🕐 24/24 h · dal 01/12 al 17/12/2026 · 17 giorni
 
 ⏰ mar 1 dic · ore 12:00
 ✉️ femm07000r@istruzione.it        ← tocca per copiare
+▸ dettagli dell'avviso (tocca per espandere)
 
-▸ testo completo (tocca per espandere)
+[ ✍️ Candidati ]  [ 📝 Modulo ]     ← solo se presenti nell'avviso
 [ 📄 Apri l'avviso ]
 ```
 
@@ -56,8 +57,11 @@ Colori: 🔴 scade entro 24 ore · 🟠 entro 48 ore · 🟢 più avanti ·
 ⚫ già scaduto · ⚪ scadenza non trovata (controllare l'avviso).
 Le righe che lo script non riesce a ricavare dal testo vengono omesse.
 
+- **Candidati** apre direttamente il modulo online della scuola (Spaggiari,
+  Nuvola…), **Modulo** la modulistica allegata. Se un link è scritto male
+  dalla scuola e Telegram lo rifiuta, il messaggio parte con il solo "Apri l'avviso".
 - Gli avvisi con scadenza già passata (es. dopo un'interruzione) arrivano
-  comunque, con ⚫ **GIÀ SCADUTO**.
+  comunque, con ⚫ **GIÀ SCADUTO** e senza suono.
 - **Prova grafica**: *Actions → Monitor interpelli Ferrara → Run workflow* con
   la spunta "prova" manda nel canale la scheda dell'avviso più recente, con
   l'etichetta 🧪 PROVA, senza modificare lo stato.

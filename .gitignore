@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 /tests/tmp/
+
+# screenshot e immagini locali (repo pubblico)
+*.png
+*.jpg

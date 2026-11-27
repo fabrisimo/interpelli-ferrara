@@ -53,12 +53,18 @@ vengono inviati con l'etichetta "GIÀ SCADUTO"; se tutti gli avvisi del feed son
 nuovi insieme si manda un messaggio "potrebbero essere sfuggiti".
 
 **Scheda** (`format_message`), pensata per il colpo d'occhio dal telefono:
-1ª riga = anteprima notifica = urgenza + classe (`urgenza()`: 🔴<24h 🟠<48h 🟢 oltre,
-⚫ scaduto, ⚪ non trovata); poi 📚 classe·descrizione (`descrizione_classe`), 🏫 scuola
-e 📍 sede (`estrai_scuola`), 🕐 ore·periodo (`estrai_ore`, `estrai_periodo`: date
-numeriche e in lettere), ⏰ scadenza in italiano (`data_breve`, niente `locale`),
-✉️ email in `<code>`; testo completo in `<blockquote expandable>`; link come bottone
-inline (`reply_markup`). Le righe non estratte si omettono: meglio una riga in meno
+1ª riga = anteprima notifica = urgenza + classe + comune (`urgenza()`: 🔴<24h 🟠<48h
+🟢 oltre, ⚫ scaduto, ⚪ non trovata; `estrai_comune` su lista `COMUNI` della provincia,
+"Ferrara" solo da scuola/sede perché nel testo compare sempre); poi 📚 classe·descrizione
+(`descrizione_classe`), 🏫 scuola e 📍 sede (`estrai_scuola` + `bella_maiuscola`),
+🕐 ore·periodo·durata (`estrai_ore`, `estrai_periodo`: date numeriche e in lettere,
+"N giorni"/"circa N mesi"/"fine anno"), ⏰ scadenza in italiano (`data_breve`, niente
+`locale`), ✉️ email in `<code>`; testo senza preambolo né nomi degli allegati
+(`testo_pulito`) in `<blockquote expandable>`. Bottoni inline (`bottoni()`):
+✍️ Candidati (form esterno: Spaggiari/Nuvola/…), 📝 Modulo (allegato UST con
+"modul|domanda|istanza"), 📄 Apri l'avviso. `estrai_link` usa `ripara_url` (spazi,
+OCR "spaqqiari"); se Telegram risponde 400 sui bottoni, `send_telegram` riprova
+con il solo "Apri l'avviso". Avvisi già scaduti: `disable_notification`. Le righe non estratte si omettono: meglio una riga in meno
 che un dato sbagliato. Valori attesi sui 10 avvisi reali in `TestDettagliScheda`.
 `PROVA=1` (input `prova` del workflow) invia la scheda dell'avviso più recente
 senza toccare lo stato.

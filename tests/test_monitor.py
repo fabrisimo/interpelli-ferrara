@@ -12,11 +12,14 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.parse
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-APRI = "Apri l'avviso ]"  # bottone stampato in DRY_RUN
+APRI = "[ 📄 Apri l'avviso ]"  # bottone stampato in DRY_RUN
 ROOT = Path(__file__).resolve().parent.parent
 FIX = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(ROOT))
@@ -96,7 +99,8 @@ class TestMessaggio(unittest.TestCase):
         self.assertEqual(self.item["scadenza"], "30/11/2026 ore 12:00")
 
     def test_html_escape_e_lunghezza(self):
-        it = dict(self.item, text="<b> & " + "parola " * 2000)
+        lungo = "<b> & " + "parola " * 2000
+        it = dict(self.item, text=lungo, testo=lungo)
         msg = monitor.format_message(it, now=datetime(2026, 11, 28, tzinfo=monitor.TZ))
         self.assertLessEqual(len(msg), monitor.MAX_MSG)
         self.assertTrue(msg.endswith("</blockquote>"))
@@ -104,17 +108,23 @@ class TestMessaggio(unittest.TestCase):
         self.assertIn("&lt;b&gt; &amp;", msg)
         self.assertNotIn("GIÀ SCADUTO", msg)
 
-    def test_gia_scaduto(self):
-        msg = monitor.format_message(self.item, now=datetime(2026, 12, 1, tzinfo=monitor.TZ))
-        self.assertTrue(msg.startswith("⚫ <b>GIÀ SCADUTO · A022/B015</b>"))
+    def test_gia_scaduto_e_silenzioso(self):
+        dopo = datetime(2026, 12, 1, tzinfo=monitor.TZ)
+        msg = monitor.format_message(self.item, now=dopo)
+        self.assertTrue(msg.startswith("⚫ <b>GIÀ SCADUTO · A022/B015 · Ferrara</b>"))
+        self.assertTrue(monitor.is_silenzioso(self.item, now=dopo))
+        self.assertFalse(monitor.is_silenzioso(self.item, now=datetime(2026, 11, 29, tzinfo=monitor.TZ)))
 
     def test_scheda(self):
         # scadenza 30/11/2026 12:00, ora 29/11 10:00 -> 26 ore, cioe' domani
         msg = monitor.format_message(self.item, now=datetime(2026, 11, 29, 10, tzinfo=monitor.TZ))
         righe = msg.splitlines()
-        self.assertEqual(righe[0], "🟠 <b>SCADE DOMANI · A022/B015</b>")
+        self.assertEqual(righe[0], "🟠 <b>SCADE DOMANI · A022/B015 · Ferrara</b>")
         self.assertIn("⏰ <b>lun 30 nov · ore 12:00</b>", righe)
         self.assertIn("📚 <b>A022/B015</b> · Italiano, storia, geografia", righe)
+        # niente riga vuota prima del riquadro (Telegram ha gia' il suo margine)
+        i = next(n for n, r in enumerate(righe) if r.startswith("<blockquote"))
+        self.assertNotEqual(righe[i - 1], "")
 
     def test_urgenze(self):
         tz = monitor.TZ
@@ -148,9 +158,9 @@ class TestDettagliScheda(unittest.TestCase):
 
     def test_scuola(self):
         self.check("scuola", {
-            "19854": "CTP FERRARA",  # "presso CTP" troppo corto: si usa la sede
+            "19854": "CTP Ferrara",  # "presso CTP" troppo corto: si usa la sede
             "19851": "IC “T. Bonati” di Bondeno (FE)",
-            "19797": "IIS “BASSI BURGATTI” di Cento (FE)",
+            "19797": "IIS “Bassi Burgatti” di Cento (FE)",
         })
         self.check("sede", {
             "19851": "scuola Primaria “C. Battisti” di Bondeno",
@@ -166,14 +176,53 @@ class TestDettagliScheda(unittest.TestCase):
     def test_periodo(self):
         self.check("periodo", {
             "19854": None,  # "fino alle 21:00" non e' un periodo
-            "19851": "dal 01/12 al 17/12/2026",
-            "19831": "dal 25/11 al 27/11/2026",  # date scritte in lettere
-            "19817": "dal 27/11/2026 al 30/06/2027",
-            "19812": "dal 18/11 al 29/11/2026",
-            "19806": "il 19/11/2026",
-            "19800": "dal 18/11/2026 al 31/01/2027",
-            "19797": "fino al 30/06/2027",
+            "19851": "dal 01/12 al 17/12/2026 · 17 giorni",
+            "19831": "dal 25/11 al 27/11/2026 · 3 giorni",  # date scritte in lettere
+            "19817": "dal 27/11/2026 al 30/06/2027 · fine anno",
+            "19812": "dal 18/11 al 29/11/2026 · 12 giorni",
+            "19806": "il 19/11/2026 · 1 giorno",
+            "19800": "dal 18/11/2026 al 31/01/2027 · circa 2 mesi",
+            "19797": "fino al 30/06/2027 · fine anno",
         })
+
+    def test_comune(self):
+        self.check("comune", {
+            "19854": "Ferrara", "19851": "Bondeno", "19821": "Ferrara", "19817": "Codigoro",
+            "19812": "Argenta", "19797": "Cento",
+        })
+        self.assertEqual(monitor.estrai_comune(None, None, "Ambito Territoriale di Ferrara"), None)
+        self.assertEqual(monitor.estrai_comune(None, None, "plesso di Codigoro"), "Codigoro")
+        self.assertEqual(monitor.estrai_comune("IC di Jolanda di Savoia", None, ""), "Jolanda di Savoia")
+
+    def test_link_candidatura_e_modulo(self):
+        self.check("candidatura", {
+            "19851": "https://web.spaggiari.eu/sdg2/Interpelli/FEME0002",
+            # link scritto male dalla scuola (OCR): riparato
+            "19821": "https://web.spaggiari.eu/sdg2/Interpelli/FELG0001/be39a03d-312d-43ff-af6f-45e7b92198b3",
+            # spazio dentro l'href: rimosso
+            "19812": "https://nuvola.madisoft.it/interpelli/FEIC82200A/docenti/44baf367-d5eb-4f15-9acabb9f85435721/candidatura",
+            "19854": None, "19817": None, "19797": None,
+        })
+        self.check("modulo", {
+            "19854": "http://fe.istruzioneer.gov.it/wp-content/uploads/sites/11/2026/11/CPIA-modulistica-Interpello-EEEE-CTP-Ferrara.docx",
+            "19851": None,  # il PDF e' l'avviso firmato, non un modulo
+        })
+        righe = monitor.bottoni(self.items["19851"])
+        self.assertEqual([[b["text"] for b in r] for r in righe], [["✍️ Candidati"], ["📄 Apri l'avviso"]])
+
+    def test_maiuscole(self):
+        self.check("scuola", {
+            "19812": "Istituto Comprensivo “G. Bassani” di Argenta (FE)",
+            "19854": "CTP Ferrara",
+            "19821": "Liceo Classico L. Ariosto di Ferrara",
+            "19797": "IIS “Bassi Burgatti” di Cento (FE)",
+        })
+
+    def test_testo_senza_preambolo_ne_allegati(self):
+        t = self.items["19854"]["testo"]
+        self.assertTrue(t.startswith("a) Orario settimanale"), t[:60])
+        self.assertNotIn("firmato_1795773490", t)
+        self.assertNotIn("Si pubblica", self.items["19851"]["testo"])
 
     def test_email_e_descrizione(self):
         self.check("email", {"19854": "femm07000r@istruzione.it", "19851": None})
@@ -183,6 +232,42 @@ class TestDettagliScheda(unittest.TestCase):
             "19797": "Scienze e tecnologie informatiche",
         })
         self.assertLessEqual(len(self.items["19817"]["descrizione"]), 46)
+
+
+class _FintoTelegram(BaseHTTPRequestHandler):
+    """Rifiuta (400) i messaggi con piu' di una riga di bottoni, accetta gli altri."""
+    ricevuti = []
+
+    def do_POST(self):
+        dati = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        righe = json.loads(dati.get("reply_markup", ['{"inline_keyboard": []}'])[0])["inline_keyboard"]
+        _FintoTelegram.ricevuti.append(dati)
+        self.send_response(400 if len(righe) > 1 else 200)
+        self.end_headers()
+        self.wfile.write(b'{"ok": false, "description": "BUTTON_URL_INVALID"}')
+
+    def log_message(self, *a):
+        pass
+
+
+class TestInvio(unittest.TestCase):
+    def test_bottoni_rifiutati_ripiega_su_apri_avviso(self):
+        srv = HTTPServer(("127.0.0.1", 0), _FintoTelegram)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        os.environ["TELEGRAM_API"] = f"http://127.0.0.1:{srv.server_port}"
+        try:
+            item = list(monitor.parse_feed(REALE.read_bytes()))[1]  # ha "Candidati"
+            _FintoTelegram.ricevuti = []
+            monitor.send_telegram("x", ["1"], "msg", monitor.bottoni(item), silenzioso=True)
+            self.assertEqual(len(_FintoTelegram.ricevuti), 2)  # 1° rifiutato, 2° solo avviso
+            ultimo = _FintoTelegram.ricevuti[-1]
+            self.assertIn("Apri l'avviso", ultimo["reply_markup"][0])
+            self.assertNotIn("Candidati", ultimo["reply_markup"][0])
+            self.assertEqual(ultimo["disable_notification"], ["true"])
+        finally:
+            del os.environ["TELEGRAM_API"]
+            srv.shutdown()
+            srv.server_close()
 
 
 class TestFlusso(unittest.TestCase):

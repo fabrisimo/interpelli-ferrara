@@ -70,13 +70,27 @@ class _TextExtractor(HTMLParser):
     def __init__(self):
         super().__init__()
         self.parts = []
+        self.links = []  # (href, testo del link)
+        self._href = None
+        self._testo_link = []
 
     def handle_starttag(self, tag, attrs):
         if tag in self.BLOCK:
             self.parts.append("\n")
+        if tag == "a":
+            self._href = dict(attrs).get("href")
+            self._testo_link = []
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self._href:
+            testo = re.sub(r"\s+", " ", "".join(self._testo_link).replace("\xa0", " ")).strip()
+            self.links.append((self._href, testo))
+            self._href = None
 
     def handle_data(self, data):
         self.parts.append(data)
+        if self._href:
+            self._testo_link.append(data)
 
     def text(self):
         raw = "".join(self.parts).replace("\xa0", " ")
@@ -85,9 +99,14 @@ class _TextExtractor(HTMLParser):
 
 
 def html_to_text(s: str) -> str:
+    return html_to_text_links(s)[0]
+
+
+def html_to_text_links(s: str):
     p = _TextExtractor()
     p.feed(s or "")
-    return p.text()
+    p.close()
+    return p.text(), p.links
 
 
 def normalizza_classe(c: str) -> str:
@@ -218,20 +237,116 @@ def estrai_periodo(text: str):
         date = _date_in(riga)
         if not date:
             continue
+        fine_anno = date[-1].month in (6, 8) and date[-1].day in (30, 31)
         if len(date) == 1:
-            return f"fino al {date[0]:%d/%m/%Y}"
+            s = f"fino al {date[0]:%d/%m/%Y}"
+            return s + (" · fine anno" if fine_anno else "")
         da, a = date[0], date[1]
         if da == a:
-            return f"il {da:%d/%m/%Y}"
-        if da.year == a.year:
-            return f"dal {da:%d/%m} al {a:%d/%m/%Y}"
-        return f"dal {da:%d/%m/%Y} al {a:%d/%m/%Y}"
+            return f"il {da:%d/%m/%Y} · 1 giorno"
+        s = (f"dal {da:%d/%m} al {a:%d/%m/%Y}" if da.year == a.year
+             else f"dal {da:%d/%m/%Y} al {a:%d/%m/%Y}")
+        giorni = (a - da).days + 1
+        if fine_anno:
+            durata = "fine anno"
+        elif giorni <= 60:
+            durata = f"{giorni} giorni"
+        else:
+            durata = f"circa {round(giorni / 30)} mesi"
+        return f"{s} · {durata}"
     return None
 
 
 def estrai_email(text: str):
     m = RE_EMAIL.search(text)
     return m.group(0).rstrip(".") if m else None
+
+
+# 21 comuni della provincia di Ferrara + principali frazioni/ex comuni che le scuole
+# usano come indirizzo. I nomi lunghi prima: "Jolanda di Savoia" prima di eventuali parti.
+COMUNI = sorted([
+    "Argenta", "Bondeno", "Cento", "Codigoro", "Comacchio", "Copparo", "Ferrara",
+    "Fiscaglia", "Goro", "Jolanda di Savoia", "Lagosanto", "Masi Torello", "Mesola",
+    "Ostellato", "Poggio Renatico", "Portomaggiore", "Riva del Po", "Terre del Reno",
+    "Tresignana", "Vigarano Mainarda", "Voghiera",
+    "Tresigallo", "Formignana", "Mirabello", "Sant'Agostino", "Berra", "Migliarino",
+    "Massa Fiscaglia", "Migliaro", "Porto Garibaldi", "Lido degli Estensi",
+    "Pontelagoscuro", "Bosco Mesola", "Casumaro", "Consandolo", "Filo",
+], key=len, reverse=True)
+RE_COMUNE_I = re.compile(r"\b(" + "|".join(re.escape(c) for c in COMUNI) + r")\b", re.IGNORECASE)
+RE_COMUNE = re.compile(r"\b(" + "|".join(re.escape(c) for c in COMUNI if c != "Ferrara") + r")\b")
+
+
+def estrai_comune(scuola, sede, text: str):
+    """Comune della sede: prima da sede/scuola, poi dal testo (lì "Ferrara" no:
+    compare sempre in "Ambito Territoriale di Ferrara" e simili)."""
+    for s in (sede, scuola):
+        m = RE_COMUNE_I.search(s or "")
+        if m:
+            return next(c for c in COMUNI if c.lower() == m.group(1).lower())
+    m = RE_COMUNE.search(text)
+    return m.group(1) if m else None
+
+
+PREPOSIZIONI = {"di", "del", "della", "dello", "dei", "degli", "delle", "e", "a", "in", "da", "per", "con"}
+
+
+def bella_maiuscola(s):
+    """'ISTITUTO COMPRENSIVO “G. BASSANI” DI ARGENTA (FE)' ->
+    'Istituto Comprensivo “G. Bassani” di Argenta (FE)'. Sigle fino a 4 lettere intatte."""
+    if not s or not re.search(r"[A-ZÀ-Ý]{5,}", s):
+        return s
+    out = []
+    for parola in s.split(" "):
+        lettere = re.sub(r"[^\wÀ-ÿ]", "", parola)
+        if lettere.lower() in PREPOSIZIONI and lettere.isupper() and out:
+            out.append(parola.lower())
+        elif lettere.isupper() and len(lettere) > 4 and lettere.isalpha():
+            out.append(re.sub(r"[A-ZÀ-Ý]+", lambda m: m.group(0)[0] + m.group(0)[1:].lower(), parola))
+        else:
+            out.append(parola)
+    return " ".join(out)
+
+
+def ripara_url(u: str) -> str:
+    """Errori visti negli avvisi reali: spazi dentro l'URL, testo da OCR
+    ('spaqqiari', 'sdq2', 'lnterpelIi')."""
+    u = re.sub(r"\s+", "", u or "")
+    if "spaqqiari" in u:
+        u = (u.replace("spaqqiari", "spaggiari").replace("/sdq2/", "/sdg2/")
+             .replace("lnterpelIi", "Interpelli"))
+    return u
+
+
+def estrai_link(links):
+    """Ritorna (candidatura, modulo). Candidatura = form online esterno
+    (Spaggiari, Nuvola/Madisoft, Google Forms...). Modulo = allegato modulistica."""
+    candidatura = modulo = None
+    for href, testo in links:
+        u = ripara_url(href)
+        if not re.match(r"https?://", u):
+            continue
+        host = urllib.parse.urlsplit(u).netloc.lower()
+        nome = (testo + " " + u.rsplit("/", 1)[-1]).lower()
+        if "istruzioneer.gov.it" in host:
+            if not modulo and re.search(r"modul|domanda|istanza|allegat", nome):
+                modulo = u
+        elif not candidatura and re.search(
+                r"spaggiari|madisoft|nuvola|argo|axios|forms|docs\.google|interpell|candidat", u.lower()):
+            candidatura = u
+    return candidatura, modulo
+
+
+RE_PREAMBOLO = re.compile(r"\A.{0,500}?caratteristiche\s*:\s*", re.DOTALL | re.IGNORECASE)
+
+
+def testo_pulito(text: str, links) -> str:
+    """Testo per il riquadro: senza preambolo normativo, senza nomi dei file allegati."""
+    t = re.sub(r"Continua a leggere.*$", "", text, flags=re.S).strip()
+    t = RE_PREAMBOLO.sub("", t, count=1)
+    allegati = {testo for href, testo in links if "/wp-content/uploads/" in href}
+    righe = [r for r in t.splitlines() if r.strip() not in allegati]
+    return "\n".join(righe).strip()
 
 
 def descrizione_classe(title: str) -> str:
@@ -297,8 +412,9 @@ def parse_feed(xml_bytes: bytes):
         guid = (it.findtext("guid") or link).strip()
         pub = it.findtext("pubDate") or ""
         body = it.findtext("content:encoded", namespaces=NS) or it.findtext("description") or ""
-        text = html_to_text(body)
+        text, links = html_to_text_links(body)
         scad_txt, scad_dt = estrai_scadenza(text)
+        candidatura, modulo = estrai_link(links)
         try:
             pub_dt = parsedate_to_datetime(pub).astimezone(TZ)
         except Exception:
@@ -314,11 +430,15 @@ def parse_feed(xml_bytes: bytes):
             "descrizione": descrizione_classe(title),
             "scadenza": scad_txt,
             "scadenza_dt": scad_dt,
-            "scuola": scuola,
-            "sede": sede,
+            "scuola": bella_maiuscola(scuola),
+            "sede": bella_maiuscola(sede),
+            "comune": estrai_comune(scuola, sede, text),
             "ore": estrai_ore(text),
             "periodo": estrai_periodo(text),
             "email": estrai_email(text),
+            "candidatura": candidatura,
+            "modulo": modulo,
+            "testo": testo_pulito(text, links),
         }
 
 
@@ -336,8 +456,9 @@ def format_message(item, now=None) -> str:
     classi = "/".join(item["classi"])
     emoji, etichetta = urgenza(item.get("scadenza_dt"), now)
 
-    # 1a riga = anteprima della notifica: urgenza + classe, si capisce tutto subito
-    head = [f"{emoji} <b>{etichetta}{' · ' + classi if classi else ''}</b>", ""]
+    # 1a riga = anteprima della notifica: urgenza + classe + comune, si capisce tutto subito
+    prima = " · ".join(x for x in (etichetta, classi, item.get("comune")) if x)
+    head = [f"{emoji} <b>{esc(prima)}</b>", ""]
     desc = item.get("descrizione") or ("" if classi else item["title"])
     if classi or desc:
         head.append("📚 " + " · ".join(x for x in (f"<b>{esc(classi)}</b>" if classi else "", esc(desc)) if x))
@@ -357,13 +478,14 @@ def format_message(item, now=None) -> str:
     if item.get("email"):
         head.append(f"✉️ <code>{esc(item['email'])}</code>")
 
-    testo = re.sub(r"Continua a leggere.*$", "", item["text"], flags=re.S).strip()
+    testo = item.get("testo") or re.sub(r"Continua a leggere.*$", "", item["text"], flags=re.S).strip()
     limite = 3000
     while True:
         s = testo
         if len(s) > limite:
             s = s[:limite].rsplit(" ", 1)[0] + "…"
-        parts = head + (["", f"<blockquote expandable>{esc(s)}</blockquote>"] if s else [])
+        # niente riga vuota prima del riquadro: Telegram aggiunge gia' il suo margine
+        parts = head + ([f"<blockquote expandable>{esc(s)}</blockquote>"] if s else [])
         msg = "\n".join(parts)
         # il taglio avviene sul testo prima dell'escape: i tag HTML restano integri
         if len(msg) <= MAX_MSG or limite <= 0:
@@ -371,7 +493,26 @@ def format_message(item, now=None) -> str:
         limite -= 300
 
 
-def send_telegram(token, chat_ids, message, link=None):
+def bottoni(item):
+    """Righe di bottoni: azioni per candidarsi in alto, avviso completo sotto."""
+    riga = []
+    if item.get("candidatura"):
+        riga.append({"text": "✍️ Candidati", "url": item["candidatura"]})
+    if item.get("modulo"):
+        riga.append({"text": "📝 Modulo", "url": item["modulo"]})
+    righe = [riga] if riga else []
+    if item.get("link"):
+        righe.append([{"text": "📄 Apri l'avviso", "url": item["link"]}])
+    return righe
+
+
+def is_silenzioso(item, now=None) -> bool:
+    """Avvisi gia' scaduti: arrivano senza suono."""
+    dt = item.get("scadenza_dt")
+    return dt is not None and dt < (now or datetime.now(TZ))
+
+
+def send_telegram(token, chat_ids, message, righe_bottoni=None, silenzioso=False):
     api = os.getenv("TELEGRAM_API", "https://api.telegram.org").rstrip("/")
     url = f"{api}/bot{token}/sendMessage"
     campi = {
@@ -379,26 +520,45 @@ def send_telegram(token, chat_ids, message, link=None):
         "parse_mode": "HTML",
         "disable_web_page_preview": "true",
     }
-    if link:  # bottone sotto il messaggio
-        campi["reply_markup"] = json.dumps(
-            {"inline_keyboard": [[{"text": "📄 Apri l'avviso", "url": link}]]})
+    if silenzioso:
+        campi["disable_notification"] = "true"
+    varianti = [righe_bottoni or []]
+    if righe_bottoni and len(righe_bottoni) > 1:
+        # se un link estratto dal testo non piace a Telegram (400), riprova solo con "Apri l'avviso"
+        varianti.append(righe_bottoni[-1:])
     for chat in chat_ids:
-        data = urllib.parse.urlencode({"chat_id": chat, **campi}).encode()
-        for tentativo in range(2):
+        for righe in varianti:
             try:
-                with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30) as r:
-                    r.read()
+                _post_telegram(url, chat, campi, righe)
                 break
             except urllib.error.HTTPError as e:
-                if e.code == 429 and tentativo == 0:  # troppi messaggi: aspetta e riprova
-                    try:
-                        attesa = json.load(e)["parameters"]["retry_after"]
-                    except Exception:
-                        attesa = 5
-                    time.sleep(min(int(attesa), 30))
+                if e.code == 400 and righe is not varianti[-1]:
+                    print(f"[AVVISO] bottoni rifiutati da Telegram, riprovo senza: "
+                          f"{e.read().decode('utf-8', 'replace')[:200]}", file=sys.stderr)
                     continue
                 dettaglio = e.read().decode("utf-8", "replace")[:300]
                 raise RuntimeError(f"Telegram HTTP {e.code}: {dettaglio}") from None
+
+
+def _post_telegram(url, chat, campi, righe):
+    dati = {"chat_id": chat, **campi}
+    if righe:
+        dati["reply_markup"] = json.dumps({"inline_keyboard": righe}, ensure_ascii=False)
+    data = urllib.parse.urlencode(dati).encode()
+    for tentativo in range(2):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30) as r:
+                r.read()
+            return
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and tentativo == 0:  # troppi messaggi: aspetta e riprova
+                try:
+                    attesa = json.load(e)["parameters"]["retry_after"]
+                except Exception:
+                    attesa = 5
+                time.sleep(min(int(attesa), 30))
+                continue
+            raise
 
 
 def load_state(path):
@@ -432,11 +592,15 @@ def main():
     if not dry and (not token or not chats):
         sys.exit("Imposta TELEGRAM_TOKEN e TELEGRAM_CHAT_ID (oppure DRY_RUN=1).")
 
-    def invia(msg, link=None):
+    def invia(msg, item=None):
+        righe = bottoni(item) if item else None
+        silenzioso = bool(item) and is_silenzioso(item)
         if dry:
-            print(msg + (f"\n[ 📄 Apri l'avviso ] → {link}" if link else ""), "\n" + "-" * 60)
+            extra = "".join("\n" + "  ".join(f"[ {b['text']} ] → {b['url']}" for b in r)
+                            for r in righe or [])
+            print(msg + extra + ("\n(senza suono)" if silenzioso else ""), "\n" + "-" * 60)
         else:
-            send_telegram(token, chats, msg, link)
+            send_telegram(token, chats, msg, righe, silenzioso)
 
     if os.getenv("PROVA") == "1":
         # messaggio di prova: l'avviso piu' recente, senza toccare lo stato
@@ -444,7 +608,7 @@ def main():
         if not items:
             sys.exit("Nessun avviso nel feed.")
         it = max(items, key=lambda i: i["pub"].timestamp() if i["pub"] else 0)
-        invia("🧪 <b>PROVA</b>\n" + format_message(it), it["link"])
+        invia("🧪 <b>PROVA</b>\n" + format_message(it), it)
         print("Messaggio di prova inviato.")
         return
 
@@ -501,7 +665,7 @@ def main():
         for it in nuovi:
             if matches(it, classi):
                 try:
-                    invia(format_message(it), it["link"])
+                    invia(format_message(it), it)
                     inviati += 1
                 except Exception as e:
                     # non segnato come visto: verra' ritentato al prossimo giro
