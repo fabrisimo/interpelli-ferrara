@@ -1,0 +1,14 @@
+name: Test
+
+on:
+  push:
+    paths: ["monitor.py", "tests/**", ".github/workflows/test.yml"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests -v

@@ -35,17 +35,28 @@ Alternativa disponibile se serve: REST API WordPress
 ```
 monitor.py                      # tutto lo script, solo libreria standard
 .github/workflows/monitor.yml   # cron GitHub Actions + commit di seen.json
-seen.json                       # stato: guid già visti (creato al primo run)
+tests/test_monitor.py           # unittest (stdlib) su feed salvati
+tests/fixtures/                 # feed reale 27/11/2026 + variante con avviso nuovo
+.github/workflows/test.yml      # test a ogni push
+seen.json                       # stato: {feeds inizializzati, guid già visti}
 README.md                       # setup per l'utente
 ```
 
 Flusso di `monitor.py`: fetch feed (con parametro anti-cache) → parse RSS →
-estrazione classi (regex `RE_CLASSE`) e scadenza (`RE_SCADENZA`) → confronto con
+estrazione classi (`estrai_classi`: titolo, primi 400 char e vicino a "classe di concorso";
+normalizza `a-22`→`A022`) e scadenza (`estrai_scadenza`: data+ora vicino a "entro"/"scadenz",
+accetta `12:00` e `12.00`) → confronto con
 `seen.json` → filtro classi → messaggio HTML Telegram (`sendMessage`, max 4096 char)
-→ salvataggio stato (ultimi 500 id).
+→ salvataggio stato dopo **ogni** invio (ultimi 500 id). Un invio fallito non segna
+l'avviso come visto (verrà ritentato) e fa uscire con codice 1. Avvisi già scaduti
+vengono inviati con l'etichetta "GIÀ SCADUTO"; se tutti gli avvisi del feed sono
+nuovi insieme si manda un messaggio "potrebbero essere sfuggiti".
 
-Il **primo avvio** (nessun `seen.json`) segna tutto come visto senza inviare nulla:
+Il **primo avvio** di ogni feed (feed non presente in `seen.json["feeds"]`, anche
+se aggiunto dopo, es. `INCLUDI_ATA`) segna tutto come visto senza inviare nulla:
 non rompere questo comportamento, eviterebbe una raffica di notifiche vecchie.
+Un feed che fallisce non viene segnato come inizializzato; se al primo avvio
+falliscono tutti, `seen.json` non viene creato.
 
 ## Configurazione (env)
 | Variabile | Note |
@@ -57,30 +68,30 @@ non rompere questo comportamento, eviterebbe una raffica di notifiche vecchie.
 | `STATE_FILE` | default `seen.json` |
 | `DRY_RUN` | `1` = stampa invece di inviare |
 | `FEEDS` | override URL (accetta anche `file://` per i test) |
+| `TELEGRAM_API` | override base URL API Telegram (solo test) |
 
 ## Convenzioni
 - Python 3.10+, **nessuna dipendenza esterna** (urllib, xml.etree, html.parser):
   deve girare su un runner GitHub senza `pip install`.
 - Messaggi, log, README e commenti in italiano.
 - Mai inviare due volte lo stesso avviso: l'id è il `guid` del feed.
-- Se un feed fallisce, continuare con gli altri; exit code 1 solo se falliscono tutti.
+- Se un feed fallisce, continuare con gli altri; exit code 1 se falliscono tutti
+  o se almeno un invio Telegram fallisce.
 - Niente AI/LLM nel percorso critico: i dati sono già strutturati, serve velocità.
 
 ## Test
-Non c'è suite di test: si testa con feed finti in locale.
 ```bash
-FEEDS=file:///tmp/feed1.xml DRY_RUN=1 python3 monitor.py   # primo avvio: nessun invio
-FEEDS=file:///tmp/feed2.xml DRY_RUN=1 python3 monitor.py   # mostra solo i nuovi
-FEEDS=file:///tmp/feed2.xml DRY_RUN=1 CLASSI=A022 python3 monitor.py
-DRY_RUN=1 python3 monitor.py                               # feed reale, senza inviare
+python -m unittest discover -s tests -v                  # suite su feed salvati
+DRY_RUN=1 STATE_FILE=/tmp/seen.json python3 monitor.py   # feed reale, senza inviare
 ```
-Il codice è stato provato solo su feed sintetici: **al primo lavoro verificare
-sul feed reale** che parsing, regex classe e regex scadenza funzionino, e
-correggere le regex sui casi veri.
+Regex verificate sul feed reale del 27/11/2026 (10 avvisi: classi e scadenze tutte
+trovate). Quando compare un formato nuovo, aggiungere il caso a `test_varianti_scadenza`
+o una fixture nuova.
 
 ## Deploy
-GitHub Actions, repo privato. Cron ogni 5 min 6:00–23:00 ora italiana,
-orario di notte. Il workflow committa `seen.json` solo se cambia.
+GitHub Actions, repo privato `fabrisimo/interpelli-ferrara`. Cron ogni 5 min
+4–22 UTC (= 6:00–23:00 in Italia sia con ora solare che legale), orario di notte.
+Il passo di salvataggio stato gira anche se lo script fallisce (`if: always()`). Il workflow committa `seen.json` solo se cambia.
 Limiti noti: i cron di GitHub possono ritardare; workflow sospesi dopo 60 giorni
 senza attività (es. estate). Per latenze minori, lo stesso script può girare
 ogni 2–3 minuti su un PC/server sempre acceso.

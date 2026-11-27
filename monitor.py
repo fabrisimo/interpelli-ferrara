@@ -15,6 +15,7 @@ Variabili d'ambiente:
   STATE_FILE        file con gli interpelli gia' visti (default seen.json)
   DRY_RUN           "1" = stampa i messaggi invece di inviarli
   FEEDS             (opzionale) URL dei feed separati da virgola
+  TELEGRAM_API      (opzionale, per i test) base URL API, default Telegram
 """
 
 import html
@@ -23,11 +24,20 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
+
+try:
+    from zoneinfo import ZoneInfo
+
+    TZ = ZoneInfo("Europe/Rome")
+except Exception:  # es. Windows senza il pacchetto tzdata: approssima con l'ora solare
+    TZ = timezone(timedelta(hours=1))
 
 BASE = "https://fe.istruzioneer.gov.it/category"
 FEED_DOCENTI = f"{BASE}/interpelli_docenti/feed/"
@@ -35,12 +45,23 @@ FEED_ATA = f"{BASE}/interpelli-personale-ata/feed/"
 
 NS = {"content": "http://purl.org/rss/1.0/modules/content/"}
 UA = "Mozilla/5.0 (compatible; interpelli-ferrara-monitor/1.0)"
+MAX_MSG = 4096
+MAX_SEEN = 500
 
-# Codici classe di concorso: A022, B015, AB24, ADMM, ADEE, AAAA, EEEE...
-RE_CLASSE = re.compile(r"\b(?:[A-Z]{2}\d{2}|[AB]-?\d{2,3}|AD[A-Z]{2}|AAAA|EEEE)\b")
-RE_SCADENZA = re.compile(
-    r"(entro[^.]{0,80}?\d{1,2}[/.]\d{1,2}[/.]\d{2,4}[^.]{0,30})", re.IGNORECASE
+# Codici classe di concorso: A022, B015, AB24, BB02, ADMM, ADEE, AAAA, EEEE...
+# Varianti tollerate: minuscole, "A-22", "A-022", "A22" (normalizzate in A022).
+RE_CLASSE = re.compile(
+    r"(?<![\w-])(?:[A-Z]{2}\d{2}|[AB]-?\d{2,3}|AD(?:AA|EE|MM|SS)|AAAA|EEEE)(?![\w-])",
+    re.IGNORECASE,
 )
+# Nel testo cerchiamo le classi solo vicino a "classe/i di concorso": evita falsi positivi.
+RE_CONTESTO_CLASSE = re.compile(r"classi?\s+di\s+concorso|c\.?d\.?c\.?\b", re.IGNORECASE)
+
+# Scadenza: "entro (e non oltre) le ore 12:00 del 20/11/2026", anche "12.00", "ore 9", ecc.
+RE_ENTRO = re.compile(r"\bentro\b", re.IGNORECASE)
+RE_DATA = re.compile(r"(?<![\d/.])(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4}|\d{2})(?![\d/])")
+RE_ORA = re.compile(r"(?:\bore\s*)(\d{1,2})(?:\s*[:.,]\s*(\d{2}))?(?![\d/])|(?<![\d/.])(\d{1,2})[:.](\d{2})(?![\d/.])", re.IGNORECASE)
+RE_SCADENZA_FALLBACK = re.compile(r"scadenz", re.IGNORECASE)
 
 
 class _TextExtractor(HTMLParser):
@@ -58,7 +79,7 @@ class _TextExtractor(HTMLParser):
         self.parts.append(data)
 
     def text(self):
-        raw = "".join(self.parts)
+        raw = "".join(self.parts).replace("\xa0", " ")
         lines = [re.sub(r"\s+", " ", l).strip() for l in raw.splitlines()]
         return "\n".join(l for l in lines if l)
 
@@ -67,6 +88,59 @@ def html_to_text(s: str) -> str:
     p = _TextExtractor()
     p.feed(s or "")
     return p.text()
+
+
+def normalizza_classe(c: str) -> str:
+    c = c.upper().replace("-", "")
+    m = re.fullmatch(r"([AB])(\d{2})", c)
+    if m:  # A22 -> A022
+        c = f"{m.group(1)}0{m.group(2)}"
+    return c
+
+
+def estrai_classi(title: str, text: str) -> list:
+    trovate = set(RE_CLASSE.findall(title))
+    trovate |= set(RE_CLASSE.findall(text[:400]))
+    for m in RE_CONTESTO_CLASSE.finditer(text):
+        trovate |= set(RE_CLASSE.findall(text[m.end(): m.end() + 60]))
+    return sorted({normalizza_classe(c) for c in trovate})
+
+
+def _parse_data_ora(finestra: str):
+    """Cerca data (obbligatoria) e ora (facoltativa) in una porzione di testo."""
+    md = RE_DATA.search(finestra)
+    if not md:
+        return None
+    g, m, a = (int(x) for x in md.groups())
+    if a < 100:
+        a += 2000
+    hh, mm = 23, 59
+    # l'ora puo' stare prima ("ore 12:00 del 20/11") o dopo ("20/11 ore 12") la data
+    mo = RE_ORA.search(finestra[: md.start()]) or RE_ORA.search(finestra[md.end(): md.end() + 25])
+    ora_trovata = False
+    if mo:
+        h = mo.group(1) or mo.group(3)
+        mi = mo.group(2) or mo.group(4) or "00"
+        if 0 <= int(h) <= 23 and 0 <= int(mi) <= 59:
+            hh, mm, ora_trovata = int(h), int(mi), True
+    try:
+        dt = datetime(a, m, g, hh, mm, tzinfo=TZ)
+    except ValueError:
+        return None
+    return dt, ora_trovata
+
+
+def estrai_scadenza(text: str):
+    """Ritorna (testo leggibile, datetime) oppure (None, None)."""
+    candidati = [m.start() for m in RE_ENTRO.finditer(text)]
+    candidati += [m.start() for m in RE_SCADENZA_FALLBACK.finditer(text)]
+    for pos in candidati:
+        r = _parse_data_ora(text[pos: pos + 140])
+        if r:
+            dt, ora = r
+            testo = f"{dt:%d/%m/%Y}" + (f" ore {dt:%H:%M}" if ora else "")
+            return testo, dt
+    return None, None
 
 
 def fetch(url: str) -> bytes:
@@ -87,10 +161,9 @@ def parse_feed(xml_bytes: bytes):
         pub = it.findtext("pubDate") or ""
         body = it.findtext("content:encoded", namespaces=NS) or it.findtext("description") or ""
         text = html_to_text(body)
-        classi = sorted(set(RE_CLASSE.findall(title)) | set(RE_CLASSE.findall(text[:400])))
-        m = RE_SCADENZA.search(text)
+        scad_txt, scad_dt = estrai_scadenza(text)
         try:
-            pub_dt = parsedate_to_datetime(pub).astimezone()
+            pub_dt = parsedate_to_datetime(pub).astimezone(TZ)
         except Exception:
             pub_dt = None
         yield {
@@ -99,8 +172,9 @@ def parse_feed(xml_bytes: bytes):
             "link": link,
             "pub": pub_dt,
             "text": text,
-            "classi": [c.replace("-", "") for c in classi],
-            "scadenza": m.group(1).strip() if m else None,
+            "classi": estrai_classi(title, text),
+            "scadenza": scad_txt,
+            "scadenza_dt": scad_dt,
         }
 
 
@@ -110,29 +184,44 @@ def matches(item, classi_filtro):
     return any(c in classi_filtro for c in item["classi"])
 
 
-def format_message(item) -> str:
+def format_message(item, now=None) -> str:
     def esc(s):
         return html.escape(s, quote=False)
 
-    lines = [f"🔔 <b>{esc(item['title'])}</b>"]
+    now = now or datetime.now(TZ)
+    scaduto = item.get("scadenza_dt") is not None and item["scadenza_dt"] < now
+
+    head = []
+    if scaduto:
+        head.append("⚠️ <b>GIÀ SCADUTO</b>")
+    head.append(f"🔔 <b>{esc(item['title'])}</b>")
+    if item["classi"]:
+        head.append("🏷 " + ", ".join(item["classi"]))
     if item["pub"]:
-        lines.append(f"🗓 Pubblicato: {item['pub']:%d/%m/%Y %H:%M}")
+        head.append(f"🗓 Pubblicato: {item['pub']:%d/%m/%Y %H:%M}")
     if item["scadenza"]:
-        lines.append(f"⏰ <b>{esc(item['scadenza'])}</b>")
-    snippet = item["text"]
-    snippet = re.sub(r"Continua a leggere.*$", "", snippet, flags=re.S).strip()
-    if len(snippet) > 1200:
-        snippet = snippet[:1200].rsplit(" ", 1)[0] + "…"
-    if snippet:
-        lines.append("")
-        lines.append(esc(snippet))
-    lines.append("")
-    lines.append(f'👉 <a href="{esc(item["link"])}">Apri l\'avviso</a>')
-    return "\n".join(lines)[:4000]
+        head.append(f"⏰ <b>Scadenza: {esc(item['scadenza'])}</b>")
+    else:
+        head.append("⏰ Scadenza non trovata: controlla l'avviso")
+    tail = f'👉 <a href="{html.escape(item["link"])}">Apri l\'avviso</a>'
+
+    snippet = re.sub(r"Continua a leggere.*$", "", item["text"], flags=re.S).strip()
+    limite = 1500
+    while True:
+        s = snippet
+        if len(s) > limite:
+            s = s[:limite].rsplit(" ", 1)[0] + "…"
+        parts = head + ([""] + [esc(s)] if s else []) + ["", tail]
+        msg = "\n".join(parts)
+        # il taglio avviene sul testo prima dell'escape: i tag HTML restano integri
+        if len(msg) <= MAX_MSG or limite <= 0:
+            return msg
+        limite -= 300
 
 
 def send_telegram(token, chat_ids, message):
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    api = os.getenv("TELEGRAM_API", "https://api.telegram.org").rstrip("/")
+    url = f"{api}/bot{token}/sendMessage"
     for chat in chat_ids:
         data = urllib.parse.urlencode({
             "chat_id": chat,
@@ -140,9 +229,21 @@ def send_telegram(token, chat_ids, message):
             "parse_mode": "HTML",
             "disable_web_page_preview": "true",
         }).encode()
-        req = urllib.request.Request(url, data=data)
-        with urllib.request.urlopen(req, timeout=30) as r:
-            r.read()
+        for tentativo in range(2):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30) as r:
+                    r.read()
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and tentativo == 0:  # troppi messaggi: aspetta e riprova
+                    try:
+                        attesa = json.load(e)["parameters"]["retry_after"]
+                    except Exception:
+                        attesa = 5
+                    time.sleep(min(int(attesa), 30))
+                    continue
+                dettaglio = e.read().decode("utf-8", "replace")[:300]
+                raise RuntimeError(f"Telegram HTTP {e.code}: {dettaglio}") from None
 
 
 def load_state(path):
@@ -153,16 +254,19 @@ def load_state(path):
         return None
 
 
-def save_state(path, seen_ids):
-    # tieni solo gli ultimi 500 id: i feed ne mostrano al massimo qualche decina
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump({"seen": seen_ids[-500:]}, f, ensure_ascii=False, indent=1)
+def save_state(path, seen_ids, feeds_init):
+    # tieni solo gli ultimi MAX_SEEN id: i feed ne mostrano al massimo qualche decina
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"feeds": sorted(feeds_init), "seen": seen_ids[-MAX_SEEN:]},
+                  f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
 
 
 def main():
     token = os.getenv("TELEGRAM_TOKEN", "")
     chats = [c.strip() for c in os.getenv("TELEGRAM_CHAT_ID", "").split(",") if c.strip()]
-    classi = {c.strip().upper() for c in os.getenv("CLASSI", "").split(",") if c.strip()}
+    classi = {normalizza_classe(c.strip()) for c in os.getenv("CLASSI", "").split(",") if c.strip()}
     dry = os.getenv("DRY_RUN") == "1"
     state_file = os.getenv("STATE_FILE", "seen.json")
 
@@ -173,42 +277,84 @@ def main():
     if not dry and (not token or not chats):
         sys.exit("Imposta TELEGRAM_TOKEN e TELEGRAM_CHAT_ID (oppure DRY_RUN=1).")
 
+    def invia(msg):
+        if dry:
+            print(msg, "\n" + "-" * 60)
+        else:
+            send_telegram(token, chats, msg)
+
     state = load_state(state_file)
-    first_run = state is None
     seen = list((state or {}).get("seen", []))
     seen_set = set(seen)
+    # feed gia' "inizializzati": per un feed mai letto con successo (primo avvio,
+    # oppure INCLUDI_ATA attivato dopo) gli avvisi esistenti si segnano come visti
+    # senza inviarli, per non mandare una raffica di notifiche vecchie.
+    if state is None:
+        feeds_init = set()
+    elif "feeds" in state:
+        feeds_init = set(state["feeds"])
+    else:  # stato vecchio formato: tutti i feed attuali erano gia' attivi
+        feeds_init = set(feeds)
 
-    items, errors = [], 0
+    errori_feed, errori_invio = 0, 0
+    tot_nuovi, inviati, silenziati = 0, 0, 0
+    cambiato = False
+
     for url in feeds:
         try:
-            items.extend(parse_feed(fetch(url)))
+            items = list(parse_feed(fetch(url)))
         except Exception as e:
-            errors += 1
-            print(f"[ERRORE] {url}: {e}", file=sys.stderr)
+            errori_feed += 1
+            print(f"[ERRORE] feed {url}: {e}", file=sys.stderr)
+            continue
 
-    nuovi = [i for i in items if i["id"] not in seen_set]
-    nuovi.sort(key=lambda i: i["pub"].timestamp() if i["pub"] else 0)
+        nuovo_feed = url not in feeds_init
+        nuovi = [i for i in items if i["id"] not in seen_set]
+        nuovi.sort(key=lambda i: i["pub"].timestamp() if i["pub"] else 0)
+        tot_nuovi += len(nuovi)
 
-    inviati = 0
-    for it in nuovi:
-        if not first_run and matches(it, classi):
-            msg = format_message(it)
-            if dry:
-                print(msg, "\n" + "-" * 60)
-            else:
-                send_telegram(token, chats, msg)
-            inviati += 1
-        seen.append(it["id"])
-        seen_set.add(it["id"])
+        if nuovo_feed:
+            for it in nuovi:
+                seen.append(it["id"])
+                seen_set.add(it["id"])
+            silenziati += len(nuovi)
+            feeds_init.add(url)
+            cambiato = True
+            print(f"Feed nuovo {url}: segnati come gia' visti {len(nuovi)} avvisi, nessun invio.")
+            continue
 
-    save_state(state_file, seen)
+        # tutti gli avvisi del feed sono nuovi: probabilmente ne abbiamo persi altri
+        # (il feed mostra solo gli ultimi N); meglio avvisare.
+        if len(items) >= 10 and len(nuovi) == len(items):
+            try:
+                invia("⚠️ Tutti gli avvisi del feed risultano nuovi: alcuni interpelli "
+                      "potrebbero essere sfuggiti. Controlla il sito:\n"
+                      + html.escape(url.replace("/feed/", "/")))
+            except Exception as e:
+                print(f"[ERRORE] invio avviso buchi: {e}", file=sys.stderr)
 
-    if first_run:
-        print(f"Primo avvio: segnati come gia' visti {len(nuovi)} interpelli esistenti, nessun invio.")
-    else:
-        print(f"Nuovi: {len(nuovi)}, inviati: {inviati}, errori feed: {errors}")
+        for it in nuovi:
+            if matches(it, classi):
+                try:
+                    invia(format_message(it))
+                    inviati += 1
+                except Exception as e:
+                    # non segnato come visto: verra' ritentato al prossimo giro
+                    errori_invio += 1
+                    print(f"[ERRORE] invio {it['id']}: {e}", file=sys.stderr)
+                    continue
+            seen.append(it["id"])
+            seen_set.add(it["id"])
+            cambiato = True
+            save_state(state_file, seen, feeds_init)  # salva subito: mai doppi invii
 
-    if errors == len(feeds):
+    if cambiato:
+        save_state(state_file, seen, feeds_init)
+
+    print(f"Nuovi: {tot_nuovi}, inviati: {inviati}, silenziati (feed nuovo): {silenziati}, "
+          f"errori feed: {errori_feed}, errori invio: {errori_invio}")
+
+    if errori_feed == len(feeds) or errori_invio:
         sys.exit(1)
 
 
